@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "id": "opencode-profiles",
+  "name": "Profiles for OpenCode",
+  "version": "0.4.2",
+  "description": "Switch OpenCode 2 agents in a native Orca chat or start a new chat with your chosen agent. macOS only. Install the companion from the README.",
+  "author": {"name":"3Vis3","url":"https://github.com/3Vis3"},
+  "repository": "https://github.com/3Vis3/opencode-profiles",
+  "license": "LicenseRef-Free-Use",
+  "icon": "images/icon.png",
+  "cover": {"path":"images/cover.png","alt":"Profiles for OpenCode on macOS. The current chat menu shows Assistant selected and a shortcut to start a new chat."},
+  "engines": {
+    "orca": ">=1.4.323"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "statusBarItems": [
+      {"id":"profile","alignment":"left","icon":"bot","text":"Profiles ▾","tone":"accent","command":"profiles.choose","tooltip":"Choose an OpenCode chat profile"},
+      {"id":"start","alignment":"left","icon":"add","text":"Chat","command":"profiles.start","tooltip":"Open a native OpenCode chat"}
+    ],
+    "commands": [
+      {"id":"profiles.choose","title":"OpenCode: Choose chat profile…","when":"global"},
+      {"id":"profiles.start","title":"OpenCode: New native chat","when":"workspace"}
+    ],
+    "settings": [
+      {"key":"profiles","title":"Profile order","type":"string","default":"build, plan","maxLength":512,"description":"Comma-separated IDs of installed primary OpenCode agents. The first is the initial choice for new chats."}
+    ]
+  },
+  "capabilities": [
+    {"kind":"settings:own"},
+    {"kind":"workspace:read"}
+  ]
+}
