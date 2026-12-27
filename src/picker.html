@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Profiles for OpenCode</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 12px; color: var(--orca-foreground); font: 13px/1.45 var(--orca-font-sans,system-ui); }
+  section { padding: 6px; border-radius: 12px; background: var(--orca-popover); border: 1px solid var(--orca-border); }
+  h1, p { color: var(--orca-muted-foreground); font-size: 12px; margin: 0; }
+  h1 { padding: 3px 8px 8px; font-weight: 600; border-bottom: 1px solid var(--orca-border); margin-bottom: 4px; }
+  button { display: flex; gap: 9px; align-items: center; padding: 5px 9px; color: inherit;
+    width: 100%; border: 0; border-radius: 6px; font: inherit; text-align: left; background: transparent; cursor: pointer; }
+  button:hover,button:focus-visible { background: var(--orca-accent); color: var(--orca-accent-foreground); }
+  button:focus-visible { outline: 1px solid var(--orca-ring); }
+  button[aria-pressed=true] { background: var(--orca-muted); font-weight: 600; }
+  button[aria-pressed=true]::after { content: '✓'; margin-left: auto; }
+  span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  svg { width: 15px; height: 15px; flex: none; color: var(--orca-muted-foreground); }
+  p { padding: 10px 6px; }
+  [hidden] { display: none; }
+</style>
+<section>
+  <h1>OpenCode</h1>
+  <div role="group" aria-label="Choose profile"></div>
+  <button id="retry" hidden>Refresh</button>
+</section>
+<p role="status"></p>
+<script type="module">
+  const { plugin } = window.orca
+  const heading = document.querySelector('h1')
+  const list = document.querySelector('[role=group]')
+  const status = document.querySelector('[role=status]')
+  const retry = document.querySelector('#retry')
+  const icons = new Map([
+    ['build','M4 20l9-9m-5-5 3-3 5 1 5 5-4 4-5-5z'],
+    ['plan','M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4'],
+    ['review','M3 4h18v16H3zM8 12l3 3 5-6'],
+    ['orchestrator','M12 3 4 17h16ZM12 3v14M4 17l12-7M20 17 8 10'],
+    ['Orca default','M9 4 3 10l6 6M4 10h11a5 5 0 0 1 0 10h-3']
+  ])
+  function icon(name) {
+    const ns='http://www.w3.org/2000/svg'
+    const svg=document.createElementNS(ns,'svg')
+    const path=document.createElementNS(ns,'path')
+    svg.setAttribute('viewBox','0 0 24 24')
+    svg.setAttribute('aria-hidden','true')
+    path.setAttribute('d',icons.get(name) || 'M4 4h16v12H9l-5 4z')
+    path.setAttribute('fill','none')
+    path.setAttribute('stroke','currentColor')
+    path.setAttribute('stroke-width','1.7')
+    path.setAttribute('stroke-linejoin','round')
+    svg.append(path)
+    return svg
+  }
+  let sequence=0, saving=false
+  const label=name=>name[0].toUpperCase()+name.slice(1)
+  async function render(message='') {
+    const request=++sequence
+    try {
+      const {ids,current,selected,generation,confirmed}=await plugin.request('profiles.list')
+      if(request!==sequence) return
+      const focus=list.contains(document.activeElement)
+      heading.textContent=current?'This chat':'New chat'
+      retry.hidden=true
+      list.replaceChildren()
+      if(!ids.length) {
+        status.textContent='Enter primary agent IDs in the plugin’s Profile order setting.'
+        return
+      }
+      for(const name of current?[...ids,'Orca default']:ids) {
+        const button=document.createElement('button')
+        const text=document.createElement('span')
+        text.textContent=button.title=label(name)
+        button.setAttribute('aria-pressed', String(name===selected))
+        button.append(icon(name),text)
+        button.onclick=async ()=>{
+          if(saving) return
+          saving=true
+          let ok=false
+          try { ok=await plugin.request('profiles.select',{generation,name}) }
+          catch { /* Reload the focused target before another selection. */ }
+          finally { saving=false }
+          await render(ok?'':'Selection expired. Check the active tab and try again.')
+        }
+        list.append(button)
+      }
+      if(focus) (list.querySelector('[aria-pressed=true]')||list.firstChild).focus()
+      status.textContent=message || (!current ? `Use ＋ Chat to start with ${label(selected)}.`
+        : selected==='Orca default' ? 'Choose a profile for your next message.'
+        : !confirmed ? `${label(selected)} will apply on your next message.`
+        : confirmed!==selected ? 'Plan is active. Switch to Build in the composer to leave Plan.'
+        : `${label(confirmed)} confirmed by OpenCode.`)
+    } catch {
+      if(request!==sequence) return
+      heading.textContent='OpenCode'
+      list.replaceChildren()
+      status.textContent='Focus a local Orca workspace and refresh.'
+      retry.hidden=false
+    }
+  }
+  list.onkeydown=event=>{
+    const el=event.target
+    const next=event.key==='ArrowDown' ? el.nextElementSibling||list.firstChild :
+      event.key==='ArrowUp' ? el.previousElementSibling||list.lastChild :
+      event.key==='Home' ? list.firstChild : event.key==='End' ? list.lastChild : null
+    if(next) { event.preventDefault(); next.focus() }
+  }
+  retry.onclick=()=>render()
+  plugin.on('profiles.changed',()=>{if(!saving) void render()})
+  void render()
+</script>
+</html>

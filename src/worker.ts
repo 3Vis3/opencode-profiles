@@ -1,7 +1,8 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { execFile } from 'node:child_process'
-import { menuScript } from './menu'
-import { local, stamp, type Bridge, type Focus } from './native'
+import { platform } from 'node:process'
+import { menuScript } from './menu.ts'
+import { local, openPicker, stamp, type Bridge, type Focus } from './native.ts'
 
 // Only primary agent IDs, never commands or paths.
 export function profiles(raw: unknown): string[] {
@@ -24,18 +25,19 @@ const showMenu: Picker = (ids, selected, signal) => new Promise((resolve, reject
 })
 
 export default function activate(orca: OrcaWorkerApi) {
-  return register(orca, showMenu)
+  return register(orca, platform==='darwin' ? showMenu : undefined)
 }
 
 let timer: ReturnType<typeof setInterval> | undefined
 export function deactivate() { clearInterval(timer) }
 const reset = 'Orca default'
-export async function register(orca: OrcaWorkerApi, pick: Picker, bridge:Bridge = local) {
+export async function register(orca: OrcaWorkerApi, pick: Picker | undefined, bridge:Bridge = local) {
   let selected = ''
   let starting = false
   let choosing = false
   let active: Focus | undefined
   let lastStamp = '', shown = '', refreshing = false
+  let generation = 0
   const background = new AbortController()
   async function refresh(force=true) {
     if (!force && (refreshing || starting || choosing)) return
@@ -60,7 +62,7 @@ export async function register(orca: OrcaWorkerApi, pick: Picker, bridge:Bridge 
       ? !choice?.agent ? 'Orca default ▾' : `${pending?'Next: ':''}${label(confirmed ? applied.agent : choice.agent)} ▾`
       : `New: ${label(selected)} ▾`
     const next = choice?.agent && ids.includes(choice.agent) ? choice.agent : selected
-    const key = JSON.stringify([text,next,active?.chat])
+    const key = JSON.stringify([text,next,active?.chat,active?.w,ids])
     if (key===shown) return
     await orca.host.call('statusBar.update', {
       id: 'profile', text,
@@ -72,7 +74,45 @@ export async function register(orca: OrcaWorkerApi, pick: Picker, bridge:Bridge 
     })
     await orca.host.call('statusBar.update',{id:'start',tooltip:`Open a native OpenCode chat with ${label(next)}. No prompt is sent.`})
     shown = key
+    generation++
+    orca.panels.post('profiles.changed')
   }
+  async function apply(name:string, previous:Awaited<ReturnType<typeof target>>, signal:AbortSignal) {
+    const ids = profiles(await orca.settings.get('profiles'))
+    if (!ids.length || !(ids.includes(name) || (name===reset && previous.chat))) return false
+    const {ws,chat} = await target(signal)
+    if (previous.chat!==chat || previous.ws.id!==ws.id || signal.aborted) return false
+    if (chat) bridge.save(chat,ws.path,name===reset ? '' : name)
+    selected = name===reset ? ids[0] : name
+    await refresh()
+    return true
+  }
+  // A panel can stay open across chat changes. Bind each rendered list to
+  // its exact target; never let a stale click modify a newly focused chat.
+  let rendered: {generation:number; target:Awaited<ReturnType<typeof target>>} | undefined
+  orca.panels.handle('profiles.list', async (_, {signal}) => {
+    await refresh()
+    const current = await target(signal)
+    if (!active || current.chat!==active.chat ||
+        !(current.ws.id===active.w || (active.alias && current.ws.id==='identity:'+active.alias)))
+      throw Error('Focus changed')
+    const ids = profiles(await orca.settings.get('profiles'))
+    const {choice,applied} = current.chat ? bridge.get(current.chat) : {}
+    rendered = {generation,target:current}
+    return {
+      generation, current:!!current.chat, ids,
+      selected:current.chat ? choice?.agent || reset : selected,
+      confirmed:choice?.agent && choice.revision===applied?.revision ? applied.agent : null
+    }
+  })
+  orca.panels.handle('profiles.select',async (input,{signal})=>{
+    if (choosing || starting || !input || typeof input!=='object' || Array.isArray(input) ||
+        !rendered || rendered.generation!==generation || input.generation!==generation ||
+        typeof input.name!=='string') return false
+    choosing = true
+    try { return await apply(input.name,rendered.target,signal) }
+    finally { choosing = false }
+  })
   async function target(signal:AbortSignal) {
     const context = await orca.host.call('workspace.readContext', {})
     const {workspaces} = await orca.host.call('workspace.list', {})
@@ -90,22 +130,23 @@ export async function register(orca: OrcaWorkerApi, pick: Picker, bridge:Bridge 
     try {
       const ids = profiles(await orca.settings.get('profiles'))
       if (!ids.length) return 'Check the profile list in plugin settings.'
-      const {ws, chat} = await target(signal)
+      if (!pick) {
+        await openPicker(signal)
+        orca.panels.post('profiles.changed')
+        return
+      }
+      const previous = await target(signal)
+      const {chat} = previous
       const options = chat ? [...ids, reset] : ids
       const index = await pick(options,chat ? bridge.get(chat).choice?.agent || reset : selected, signal)
       const name = options[index]
       if (signal.aborted || !name) return
-      if (name!==reset && !profiles(await orca.settings.get('profiles')).includes(name)) return
-      const again = await target(signal)
-      if (again.chat!==chat || again.ws.id!==ws.id || signal.aborted) return
-      if (chat) bridge.save(chat,ws.path,name===reset ? '' : name)
-      selected = name===reset ? ids[0] : name
-      await refresh()
+      await apply(name,previous,signal)
     } catch (error) {
       if (!signal.aborted) {
         orca.log(`Profile menu failed: ${String(error).trim().split('\n').at(-1)?.slice(0, 240)}`)
         // The status bar only shows failures for rejected commands.
-        throw new Error('Could not select the profile. Check the focused local workspace and plugin log.')
+        throw new Error('Check the local workspace or open Profiles for OpenCode from the right sidebar.')
       }
     } finally {
       choosing = false

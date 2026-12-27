@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "opencode-profiles",
   "name": "Profiles for OpenCode",
-  "version": "0.4.2",
-  "description": "Switch OpenCode 2 agents in a native Orca chat or start a new chat with your chosen agent. macOS only. Install the companion from the README.",
+  "version": "0.5.0",
+  "description": "Switch agents in native OpenCode 2 chats on macOS, Windows and Linux. Install the companion from the README.",
   "author": {"name":"3Vis3","url":"https://github.com/3Vis3"},
   "repository": "https://github.com/3Vis3/opencode-profiles",
   "license": "LicenseRef-Free-Use",
@@ -16,6 +16,7 @@
   "pluginApi": 1,
   "main": "src/worker.ts",
   "contributes": {
+    "panels":[{"id":"profiles","title":"Profiles for OpenCode","icon":"bot","entry":"src/picker.html","ui":"html"}],
     "statusBarItems": [
       {"id":"profile","alignment":"left","icon":"bot","text":"Profiles ▾","tone":"accent","command":"profiles.choose","tooltip":"Choose an OpenCode chat profile"},
       {"id":"start","alignment":"left","icon":"add","text":"Chat","command":"profiles.start","tooltip":"Open a native OpenCode chat"}

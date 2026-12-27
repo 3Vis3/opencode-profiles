@@ -1,12 +1,30 @@
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
-import { env } from 'node:process'
+import { env, platform, execPath, versions } from 'node:process'
+import { posix, win32 } from 'node:path'
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 
-const data = env.ORCA_USER_DATA_PATH || `${homedir()}/Library/Application Support/Orca`
-const db = `${data}/profiles/local-default/profile-state.db`
+// Orca passes both paths to packaged workers. Electron workers can also
+// locate the launcher beside the application executable. Never use PATH:
+// "orca" on Linux is often the GNOME screen reader.
+export function desktopPaths(os:string, home:string, exe:string, vars:typeof env) {
+  if (!['win32','darwin','linux'].includes(os)) throw Error('Unsupported Orca desktop')
+  const path = os==='win32' ? win32 : posix
+  const config = os==='win32' ? vars.APPDATA || path.join(home,'AppData','Roaming')
+    : os==='darwin' ? path.join(home,'Library','Application Support')
+    : vars.XDG_CONFIG_HOME || path.join(home,'.config')
+  const data = vars.ORCA_USER_DATA_PATH || path.join(config,'Orca')
+  const resources = vars.ORCA_APP_RESOURCES_PATH || (os==='darwin'
+    ? '/Applications/Orca.app/Contents/Resources'
+    : path.join(path.dirname(exe),'resources'))
+  const name = os==='win32' ? 'orca.exe' : os==='linux' ? 'orca-ide' : 'orca'
+  return {
+    db:path.join(data,'profiles','local-default','profile-state.db'),
+    cli:path.join(resources,'bin',name)
+  }
+}
+const {db,cli} = desktopPaths(platform,homedir(),execPath,env)
 const state = `${homedir()}/.local/state/orca-profiles`
-const cli = '/Applications/Orca.app/Contents/Resources/bin/orca'
 const sessionId = /^[a-zA-Z0-9_-]{1,110}$/
 export type Workspace = {id:string; path:string}
 export type Focus = { w:string; alias:string | null; chat:string | null }
@@ -39,8 +57,32 @@ SELECT w, (SELECT json_extract(payload,'$[0]') FROM profile_state_document_parts
  AND json_extract(t.value,'$.executionHostId')='local') chat FROM active`
 
 function run(path:string, args:string[], signal:AbortSignal, timeout:number):Promise<string> {
-  return new Promise((resolve,reject) => execFile(path,args,{timeout,signal,encoding:'utf8'},(err,out) =>
+  return new Promise((resolve,reject) => execFile(path,args,{timeout,signal,encoding:'utf8',windowsHide:true},(err,out) =>
     err ? reject(new Error('Local Orca request failed. Check your tabs before retrying.')) : resolve(out)))
+}
+
+export async function readFocus(file:string):Promise<Focus | undefined> {
+  const connection = versions.bun
+    ? new (await import('bun:sqlite')).Database(file,{readonly:true})
+    : new (await import('node:sqlite')).DatabaseSync(file,{readOnly:true})
+  try {
+    const rows = connection.prepare(focusQuery).all() as Focus[]
+    const row = rows[0]
+    if (rows.length===1 && typeof row.w==='string' &&
+        (row.chat===null || (typeof row.chat==='string' && sessionId.test(row.chat)))) return row
+  } finally { connection.close() }
+}
+
+export function pickerArgs(moduleUrl:string) {
+  // Installed modules live in plugins/<publisher.id>/<hash>/src/.
+  const key = moduleUrl.match(/\/plugins\/([a-z0-9-]+\.opencode-profiles)\//i)?.[1]
+    ?? 'local.opencode-profiles'
+  return ['plugin','open',key,'--panel','profiles','--json']
+}
+
+export async function openPicker(signal:AbortSignal) {
+  const result = await run(cli,pickerArgs(import.meta.url),signal,10000)
+  if (!JSON.parse(result).ok) throw Error('Open Profiles for OpenCode from the right sidebar.')
 }
 
 function read(path:string) {
@@ -62,8 +104,15 @@ export function launchId(response: any):string {
     throw Error('Orca did not confirm a native chat. Check your tabs before retrying.')
   return outcome.sessionId
 }
+export function launchArgs(workspace:Workspace) {
+  const selector = /^(identity|folder):/.test(workspace.id) ? workspace.id : 'id:'+workspace.id
+  return ['agent','launch','--agent','opencode2','--surface','chat','--worktree',selector,
+    '--environment','local','--focus','--json']
+}
 export const local:Bridge = {
   async focus(signal) {
+    signal.throwIfAborted()
+    if (platform!=='darwin') return readFocus(db)
     const rows = JSON.parse((await run('/usr/bin/sqlite3',['-readonly','-init','/dev/null','-json',db,focusQuery],signal,2000)) || '[]')
     if (rows.length===1 && (!rows[0].chat || sessionId.test(rows[0].chat))) return rows[0]
   },
@@ -78,9 +127,6 @@ export const local:Bridge = {
     renameSync(file+'.next',file+'.json')
   },
   async create(workspace,signal) {
-    const selector = /^(identity|folder):/.test(workspace.id) ? workspace.id : 'id:'+workspace.id
-    const args = ['agent','launch','--agent','opencode2','--surface','chat','--worktree',selector,
-      '--environment','local','--focus','--json']
-    return launchId(JSON.parse(await run(cli,args,signal,20000)))
+    return launchId(JSON.parse(await run(cli,launchArgs(workspace),signal,20000)))
   }
 }
